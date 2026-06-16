@@ -5,7 +5,7 @@ from __future__ import annotations
 from app import config
 from app.core import audit_event
 from app.core.audit import clear_correlation_id, set_correlation_id
-from app.services import BackendAPIService, BitbucketService, GitService, PRLookupResult
+from app.services import BackendAPIService, BitbucketService, GitService, PRLookupResult, pr_web_url
 
 
 def register_workflow_tools(mcp):
@@ -157,6 +157,18 @@ def register_workflow_tools(mcp):
         """
         cid = set_correlation_id()
         try:
+            if config.settings.enforce_backend_boundary:
+                audit_event(
+                    action="create_pull_request",
+                    status="blocked",
+                    details={"reason": "backend_boundary_enforced"},
+                )
+                return (
+                    "ERROR: Backend boundary is enforced. "
+                    "Submit PR creation via gpo_submit_change_request() "
+                    "(operation=create_pr_change) instead of calling Bitbucket directly."
+                )
+
             bb = BitbucketService()
             source = source_branch.strip()
             if not source:
@@ -190,11 +202,7 @@ def register_workflow_tools(mcp):
                 )
             if lookup_result == PRLookupResult.FOUND:
                 existing_id = existing.get("id", "unknown")
-                existing_link = (
-                    existing.get("links", {})
-                    .get("html", {})
-                    .get("href", "")
-                )
+                existing_link = pr_web_url(existing)
                 audit_event(
                     action="create_pull_request",
                     status="blocked",
@@ -219,11 +227,7 @@ def register_workflow_tools(mcp):
                 return f"ERROR: Failed to create pull request: {response.get('error', response)}"
 
             pr_id = response.get("id", "unknown")
-            pr_link = (
-                response.get("links", {})
-                .get("html", {})
-                .get("href", "")
-            )
+            pr_link = pr_web_url(response)
             return f"OK: Pull request created (id={pr_id}) {pr_link}".strip()
         finally:
             clear_correlation_id()

@@ -12,7 +12,7 @@ MCP server for searching and editing GPO XML source files with Git workflow tool
 - Protected branch guardrails for direct commits
 - Optional hard disable of direct Git writes from MCP
 - Internal backend API integration point for privileged actions
-- Bitbucket Cloud pull request creation
+- Bitbucket Server / Data Center (on-prem) pull request creation
 - JSONL audit event logging
 - Internal backend API runtime (`gpo-backend-api`) for privileged write execution
 
@@ -32,9 +32,10 @@ MCP server for searching and editing GPO XML source files with Git workflow tool
 | `GPO_BACKEND_API_TOKEN` | Backend API bearer token | unset |
 | `GPO_BACKEND_API_HOST` | Backend API bind host | `127.0.0.1` |
 | `GPO_BACKEND_API_PORT` | Backend API bind port | `8088` |
-| `BITBUCKET_WORKSPACE` | Bitbucket workspace | unset |
+| `BITBUCKET_BASE_URL` | On-prem Bitbucket Server/DC base URL (e.g. `https://bitbucket.internal.example.com`) | unset |
+| `BITBUCKET_PROJECT_KEY` | Bitbucket Server/DC project key (e.g. `GPO`) | unset |
 | `BITBUCKET_REPO_SLUG` | Bitbucket repository slug | unset |
-| `BITBUCKET_TOKEN` | Bitbucket token (`bearer` or `user:app_password`) | unset |
+| `BITBUCKET_TOKEN` | Bitbucket HTTP access token / PAT (`Bearer`), or `user:app_password` (`Basic`) | unset |
 | `GPO_AUDIT_LOG_PATH` | JSONL audit log file path | unset |
 | `GPO_ENVIRONMENT` | Environment profile label | `production` |
 

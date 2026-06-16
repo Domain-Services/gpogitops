@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from app import config
 from app.core import audit_event
 from app.core.audit import clear_correlation_id, set_correlation_id
-from app.services import BitbucketService, GitService, PRLookupResult
+from app.services import BitbucketService, GitService, PRLookupResult, pr_web_url
 
 
 class ChangeRequestService:
@@ -139,7 +139,7 @@ class ChangeRequestService:
             }
         if lookup_result == PRLookupResult.FOUND:
             pr_id = existing.get("id", "unknown")
-            pr_url = existing.get("links", {}).get("html", {}).get("href", "")
+            pr_url = pr_web_url(existing)
             audit_event(
                 action="backend_create_pr_change",
                 status="duplicate",
@@ -162,7 +162,7 @@ class ChangeRequestService:
             return 502, {"error": "failed to create pull request", "detail": pr_response}
 
         pr_id = pr_response.get("id", "unknown")
-        pr_url = pr_response.get("links", {}).get("html", {}).get("href", "")
+        pr_url = pr_web_url(pr_response)
         response = {
             "change_id": request_id,
             "status": "submitted",

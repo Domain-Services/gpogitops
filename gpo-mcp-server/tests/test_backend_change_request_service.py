@@ -38,17 +38,17 @@ class FakeBitbucketService:
         return PRLookupResult.NOT_FOUND, {}
 
     def create_pull_request(self, **kwargs):
-        return True, {"id": 101, "links": {"html": {"href": "http://pr/101"}}}
+        return True, {"id": 101, "links": {"self": [{"href": "http://pr/101"}]}}
 
 
 class FakeBitbucketDuplicate:
     """Bitbucket service that always finds an existing open PR."""
 
     def find_open_pull_request(self, source_branch: str, target_branch: str):
-        return PRLookupResult.FOUND, {"id": 99, "links": {"html": {"href": "http://pr/99"}}}
+        return PRLookupResult.FOUND, {"id": 99, "links": {"self": [{"href": "http://pr/99"}]}}
 
     def create_pull_request(self, **kwargs):
-        return True, {"id": 101, "links": {"html": {"href": "http://pr/101"}}}
+        return True, {"id": 101, "links": {"self": [{"href": "http://pr/101"}]}}
 
 
 class FakeBitbucketLookupFailed:
@@ -58,7 +58,7 @@ class FakeBitbucketLookupFailed:
         return PRLookupResult.LOOKUP_FAILED, {"error": "HTTP 500"}
 
     def create_pull_request(self, **kwargs):
-        return True, {"id": 101, "links": {"html": {"href": "http://pr/101"}}}
+        return True, {"id": 101, "links": {"self": [{"href": "http://pr/101"}]}}
 
 
 class FakeGitNoChanges:

@@ -1,4 +1,14 @@
-"""Bitbucket pull request integration service."""
+"""Bitbucket Server / Data Center (on-prem) pull request integration service.
+
+Targets the Bitbucket Server/DC REST API v1.0
+(``{base_url}/rest/api/1.0/projects/{projectKey}/repos/{repoSlug}/...``).
+
+Note: this is the *on-prem* API and is NOT compatible with Bitbucket Cloud
+(``api.bitbucket.org/2.0``). The two differ in URL layout, PR payload shape
+(``fromRef``/``toRef`` vs ``source``/``destination``), reviewer format
+(``{"user": {"name": ...}}`` vs ``account_id``/``username``), and the link
+shape returned for a created PR (``links.self[0].href``).
+"""
 
 from __future__ import annotations
 
@@ -21,15 +31,34 @@ class PRLookupResult(str, Enum):
     LOOKUP_FAILED = "lookup_failed"
 
 
+def pr_web_url(pr: dict) -> str:
+    """Extract the browser-facing URL from a Server/DC PR object.
+
+    Server/DC returns ``{"links": {"self": [{"href": ...}]}}`` (a list),
+    unlike Cloud's ``links.html.href``. Returns ``""`` when absent.
+    """
+    if not isinstance(pr, dict):
+        return ""
+    self_links = pr.get("links", {}).get("self", [])
+    if isinstance(self_links, list) and self_links:
+        return self_links[0].get("href", "") or ""
+    return ""
+
+
 class BitbucketService:
-    """Create pull requests through Bitbucket Cloud API."""
+    """Create pull requests through the Bitbucket Server / Data Center REST API."""
 
     # Config values are read as @property so test patches to config.settings are
     # reflected without needing to instantiate a fresh service object.
 
     @property
-    def workspace(self) -> str:
-        return config.settings.bitbucket_workspace or ""
+    def base_url(self) -> str:
+        # Trailing slash stripped so URL joins are predictable.
+        return (config.settings.bitbucket_base_url or "").rstrip("/")
+
+    @property
+    def project_key(self) -> str:
+        return config.settings.bitbucket_project_key or ""
 
     @property
     def repo_slug(self) -> str:
@@ -41,10 +70,17 @@ class BitbucketService:
 
     @property
     def is_configured(self) -> bool:
-        return bool(self.workspace and self.repo_slug and self.token)
+        return bool(self.base_url and self.project_key and self.repo_slug and self.token)
+
+    def _pr_api_base(self) -> str:
+        return (
+            f"{self.base_url}/rest/api/1.0/projects/{self.project_key}"
+            f"/repos/{self.repo_slug}/pull-requests"
+        )
 
     def _headers(self) -> dict[str, str]:
-        # Supports either OAuth bearer token or app-password style user:pass in BITBUCKET_TOKEN
+        # Supports either an HTTP access token / PAT (sent as Bearer) or
+        # "user:app_password" style credentials in BITBUCKET_TOKEN (sent as Basic).
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
@@ -82,6 +118,11 @@ class BitbucketService:
             logger.error("Bitbucket API request error: %s", exc)
             return False, {"error": str(exc)}
 
+    @staticmethod
+    def _ref(branch: str) -> str:
+        """Normalise a branch name to a fully-qualified ref id for the Server API."""
+        return branch if branch.startswith("refs/") else f"refs/heads/{branch}"
+
     def find_open_pull_request(
         self, source_branch: str, target_branch: str
     ) -> tuple[PRLookupResult, dict]:
@@ -96,22 +137,24 @@ class BitbucketService:
         if not self.is_configured:
             return PRLookupResult.LOOKUP_FAILED, {"error": "Bitbucket integration not configured"}
 
-        base = f"https://api.bitbucket.org/2.0/repositories/{self.workspace}/{self.repo_slug}/pullrequests"
-        # Build the q= filter value first, then URL-encode the full query string so
-        # that branch names containing '/', spaces, or '"' don't produce malformed URLs.
-        q_value = (
-            f'source.branch.name="{source_branch}"'
-            f' AND destination.branch.name="{target_branch}"'
+        # Server/DC filters outgoing PRs by the source ref via `at` + `direction`.
+        # The target branch is not directly filterable, so we match toRef client-side.
+        source_ref = self._ref(source_branch)
+        target_ref = self._ref(target_branch)
+        query = urlencode(
+            {"state": "OPEN", "direction": "OUTGOING", "at": source_ref, "limit": "100"}
         )
-        query = urlencode({"state": "OPEN", "pagelen": "50", "q": q_value})
-        url = f"{base}?{query}"
+        url = f"{self._pr_api_base()}?{query}"
         success, response = self._request_json(url, method="GET")
         if not success:
             return PRLookupResult.LOOKUP_FAILED, response
 
         values = response.get("values", []) if isinstance(response, dict) else []
-        if values:
-            return PRLookupResult.FOUND, values[0]
+        for pr in values:
+            from_id = pr.get("fromRef", {}).get("id", "")
+            to_id = pr.get("toRef", {}).get("id", "")
+            if from_id == source_ref and to_id == target_ref:
+                return PRLookupResult.FOUND, pr
         return PRLookupResult.NOT_FOUND, {}
 
     def create_pull_request(
@@ -122,36 +165,26 @@ class BitbucketService:
         description: str = "",
         reviewer_usernames: list[str] | None = None,
     ) -> tuple[bool, dict]:
-        """Create a pull request in Bitbucket Cloud."""
+        """Create a pull request in Bitbucket Server / Data Center."""
         if not self.is_configured:
             return False, {
                 "error": (
-                    "Bitbucket integration not configured. "
-                    "Set BITBUCKET_WORKSPACE, BITBUCKET_REPO_SLUG, and BITBUCKET_TOKEN."
+                    "Bitbucket integration not configured. Set BITBUCKET_BASE_URL, "
+                    "BITBUCKET_PROJECT_KEY, BITBUCKET_REPO_SLUG, and BITBUCKET_TOKEN."
                 )
             }
 
-        url = (
-            f"https://api.bitbucket.org/2.0/repositories/"
-            f"{self.workspace}/{self.repo_slug}/pullrequests"
-        )
-        payload = {
+        repo_ref = {"slug": self.repo_slug, "project": {"key": self.project_key}}
+        payload: dict = {
             "title": title,
             "description": description,
-            "source": {"branch": {"name": source_branch}},
-            "destination": {"branch": {"name": target_branch}},
-            "close_source_branch": False,
+            "fromRef": {"id": self._ref(source_branch), "repository": repo_ref},
+            "toRef": {"id": self._ref(target_branch), "repository": repo_ref},
         }
 
         if reviewer_usernames:
-            # Bitbucket Cloud deprecated the `username` field in favour of `account_id`.
-            # Convention: values that start with '{' are treated as Cloud UUIDs/account_ids
-            # (e.g. "{abc-1234-…}"); anything else is sent as a legacy username for backward
-            # compatibility with Bitbucket Server/Data Center or plain username strings.
-            def _reviewer_obj(u: str) -> dict:
-                if u.startswith("{"):
-                    return {"account_id": u}
-                return {"username": u}
-
-            payload["reviewers"] = [_reviewer_obj(u) for u in reviewer_usernames if u]
-        return self._request_json(url, method="POST", payload=payload)
+            # Server/DC identifies reviewers by their account *name* (username).
+            payload["reviewers"] = [
+                {"user": {"name": u}} for u in reviewer_usernames if u
+            ]
+        return self._request_json(self._pr_api_base(), method="POST", payload=payload)
