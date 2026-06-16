@@ -28,8 +28,9 @@ class Settings:
     backend_api_host: str
     backend_api_port: int
 
-    # Bitbucket PR integration
-    bitbucket_workspace: str | None
+    # Bitbucket Server / Data Center (on-prem) PR integration
+    bitbucket_base_url: str | None
+    bitbucket_project_key: str | None
     bitbucket_repo_slug: str | None
     bitbucket_token: str | None
 
@@ -84,12 +85,17 @@ class Settings:
             )
 
         # --- Bitbucket partial configuration ---
-        bb_fields = [self.bitbucket_workspace, self.bitbucket_repo_slug, self.bitbucket_token]
+        bb_fields = [
+            self.bitbucket_base_url,
+            self.bitbucket_project_key,
+            self.bitbucket_repo_slug,
+            self.bitbucket_token,
+        ]
         bb_set = sum(1 for f in bb_fields if f)
-        if 0 < bb_set < 3:
+        if 0 < bb_set < len(bb_fields):
             warnings.append(
-                "Bitbucket integration is partially configured. "
-                "All of BITBUCKET_WORKSPACE, BITBUCKET_REPO_SLUG, and BITBUCKET_TOKEN must be set."
+                "Bitbucket integration is partially configured. All of BITBUCKET_BASE_URL, "
+                "BITBUCKET_PROJECT_KEY, BITBUCKET_REPO_SLUG, and BITBUCKET_TOKEN must be set."
             )
 
         # --- Audit path validation ---
@@ -157,7 +163,8 @@ class Settings:
             backend_api_token=os.environ.get("GPO_BACKEND_API_TOKEN"),
             backend_api_host=os.environ.get("GPO_BACKEND_API_HOST", "127.0.0.1"),
             backend_api_port=int(os.environ.get("GPO_BACKEND_API_PORT", "8088")),
-            bitbucket_workspace=os.environ.get("BITBUCKET_WORKSPACE"),
+            bitbucket_base_url=os.environ.get("BITBUCKET_BASE_URL"),
+            bitbucket_project_key=os.environ.get("BITBUCKET_PROJECT_KEY"),
             bitbucket_repo_slug=os.environ.get("BITBUCKET_REPO_SLUG"),
             bitbucket_token=os.environ.get("BITBUCKET_TOKEN"),
             max_bytes_per_req=int(os.environ.get("MAX_BODY_BYTES", "50_000_000")),

@@ -251,6 +251,7 @@ def test_workflow_tools_set_and_clear_correlation_id(monkeypatch):
 def test_workflow_pr_tool_clears_correlation_id(monkeypatch):
     """gpo_create_pull_request should clear correlation ID even on early return."""
     monkeypatch.setattr(config.settings, "allowed_pr_target_branches", ("main",))
+    monkeypatch.setattr(config.settings, "enforce_backend_boundary", False)
 
 
     clear_correlation_id()
@@ -375,6 +376,7 @@ def test_git_clone_or_pull_fails_when_status_fails(monkeypatch, temp_repo):
 def test_create_pull_request_blocks_disallowed_target(monkeypatch):
     """Workflow should reject PRs targeting disallowed branches."""
     monkeypatch.setattr(config.settings, "allowed_pr_target_branches", ("main",))
+    monkeypatch.setattr(config.settings, "enforce_backend_boundary", False)
 
 
     class FakeBitbucketService:
@@ -382,7 +384,7 @@ def test_create_pull_request_blocks_disallowed_target(monkeypatch):
             return PRLookupResult.NOT_FOUND, {}
 
         def create_pull_request(self, **kwargs):
-            return True, {"id": 1, "links": {"html": {"href": "http://example"}}}
+            return True, {"id": 1, "links": {"self": [{"href": "http://example"}]}}
 
     import app.tools.workflow as workflow_mod
 
@@ -404,14 +406,15 @@ def test_create_pull_request_blocks_disallowed_target(monkeypatch):
 def test_create_pull_request_blocks_duplicate_open_pr(monkeypatch):
     """Workflow should block duplicate open PRs for same source/target."""
     monkeypatch.setattr(config.settings, "allowed_pr_target_branches", ("main",))
+    monkeypatch.setattr(config.settings, "enforce_backend_boundary", False)
 
 
     class FakeBitbucketService:
         def find_open_pull_request(self, source_branch: str, target_branch: str):
-            return PRLookupResult.FOUND, {"id": 123, "links": {"html": {"href": "http://pr/123"}}}
+            return PRLookupResult.FOUND, {"id": 123, "links": {"self": [{"href": "http://pr/123"}]}}
 
         def create_pull_request(self, **kwargs):
-            return True, {"id": 1, "links": {"html": {"href": "http://example"}}}
+            return True, {"id": 1, "links": {"self": [{"href": "http://example"}]}}
 
     import app.tools.workflow as workflow_mod
 
@@ -433,6 +436,7 @@ def test_create_pull_request_blocks_duplicate_open_pr(monkeypatch):
 def test_create_pull_request_blocks_on_lookup_failure(monkeypatch):
     """Workflow should refuse to create PR when duplicate check fails."""
     monkeypatch.setattr(config.settings, "allowed_pr_target_branches", ("main",))
+    monkeypatch.setattr(config.settings, "enforce_backend_boundary", False)
 
 
     class FakeBitbucketService:
@@ -440,7 +444,7 @@ def test_create_pull_request_blocks_on_lookup_failure(monkeypatch):
             return PRLookupResult.LOOKUP_FAILED, {"error": "HTTP 503"}
 
         def create_pull_request(self, **kwargs):
-            return True, {"id": 1, "links": {"html": {"href": "http://example"}}}
+            return True, {"id": 1, "links": {"self": [{"href": "http://example"}]}}
 
     import app.tools.workflow as workflow_mod
 
@@ -479,6 +483,7 @@ def test_submit_change_request_requires_configured_backend(monkeypatch):
 def test_create_pull_request_empty_source_branch(monkeypatch):
     """PR creation should reject empty source branch."""
     monkeypatch.setattr(config.settings, "allowed_pr_target_branches", ("main",))
+    monkeypatch.setattr(config.settings, "enforce_backend_boundary", False)
 
 
     mcp = FakeMCP()
@@ -491,6 +496,24 @@ def test_create_pull_request_empty_source_branch(monkeypatch):
         reviewers_csv="",
     )
     assert "source_branch cannot be empty" in out
+
+
+def test_create_pull_request_blocked_when_backend_boundary_enforced(monkeypatch):
+    """Direct PR creation must be blocked when the backend boundary is enforced,
+    so the LLM-facing process never needs Bitbucket credentials."""
+    monkeypatch.setattr(config.settings, "enforce_backend_boundary", True)
+
+    mcp = FakeMCP()
+    register_workflow_tools(mcp)
+    out = mcp.tools["gpo_create_pull_request"](
+        title="test",
+        source_branch="gpo/abc",
+        target_branch="main",
+        description="",
+        reviewers_csv="",
+    )
+    assert out.startswith("ERROR: Backend boundary is enforced")
+    assert "gpo_submit_change_request" in out
 
 
 # ---------------------------------------------------------------------------

@@ -2,15 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
-
-import pytest
 
 from app import config
-from app.services.bitbucket_service import BitbucketService
-
+from app.services.bitbucket_service import BitbucketService, PRLookupResult, pr_web_url
 
 # ---------------------------------------------------------------------------
 # Search mtime cache (Fix 10) — now uses YAML policy files
@@ -43,7 +38,6 @@ settings:
 def test_search_cache_avoids_redundant_parse(tmp_path, monkeypatch):
     """Second call to gpo_search_settings on an unchanged file should use the cache."""
     from app.tools import settings as settings_mod
-    from app.services import yaml_service as yaml_svc_module
 
     # Clear the module-level cache before the test
     settings_mod._search_cache.clear()
@@ -145,20 +139,26 @@ def test_search_cache_invalidates_on_file_change(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Bitbucket reviewer ID routing (Fix 2)
+# Bitbucket Server / Data Center service
 # ---------------------------------------------------------------------------
 
-def test_bitbucket_reviewer_uuid_sends_account_id(monkeypatch):
-    """Reviewer strings starting with '{' should be sent as account_id (Bitbucket Cloud)."""
-    monkeypatch.setattr(config.settings, "bitbucket_workspace", "acme")
+def _configure_server(monkeypatch):
+    """Point config at an on-prem Bitbucket Server/DC instance."""
+    monkeypatch.setattr(config.settings, "bitbucket_base_url", "https://bitbucket.example.com")
+    monkeypatch.setattr(config.settings, "bitbucket_project_key", "GPO")
     monkeypatch.setattr(config.settings, "bitbucket_repo_slug", "gpo")
     monkeypatch.setattr(config.settings, "bitbucket_token", "tok")
+
+
+def test_bitbucket_reviewers_sent_as_user_name(monkeypatch):
+    """Server/DC identifies reviewers by account name under {"user": {"name": ...}}."""
+    _configure_server(monkeypatch)
 
     captured_payloads = []
 
     def fake_request_json(url, method, payload=None):
         captured_payloads.append(payload)
-        return True, {"id": 1, "links": {"html": {"href": "http://pr/1"}}}
+        return True, {"id": 1, "links": {"self": [{"href": "http://pr/1"}]}}
 
     svc = BitbucketService()
     monkeypatch.setattr(svc, "_request_json", fake_request_json)
@@ -167,77 +167,59 @@ def test_bitbucket_reviewer_uuid_sends_account_id(monkeypatch):
         title="test",
         source_branch="feature/x",
         target_branch="main",
-        reviewer_usernames=["{abc-1234-def}"],
+        reviewer_usernames=["alice", "bob"],
     )
 
     assert len(captured_payloads) == 1
     reviewers = captured_payloads[0]["reviewers"]
-    assert reviewers == [{"account_id": "{abc-1234-def}"}]
+    assert reviewers == [{"user": {"name": "alice"}}, {"user": {"name": "bob"}}]
 
 
-def test_bitbucket_reviewer_username_sends_username(monkeypatch):
-    """Plain username strings (no '{') should be sent as username (backward compat)."""
-    monkeypatch.setattr(config.settings, "bitbucket_workspace", "acme")
-    monkeypatch.setattr(config.settings, "bitbucket_repo_slug", "gpo")
-    monkeypatch.setattr(config.settings, "bitbucket_token", "tok")
+def test_bitbucket_create_pr_uses_fromref_toref(monkeypatch):
+    """Server/DC create PR uses fromRef/toRef with fully-qualified refs and repo coords."""
+    _configure_server(monkeypatch)
 
-    captured_payloads = []
+    captured = {}
 
     def fake_request_json(url, method, payload=None):
-        captured_payloads.append(payload)
-        return True, {"id": 1, "links": {"html": {"href": "http://pr/1"}}}
+        captured["url"] = url
+        captured["method"] = method
+        captured["payload"] = payload
+        return True, {"id": 7, "links": {"self": [{"href": "http://pr/7"}]}}
 
     svc = BitbucketService()
     monkeypatch.setattr(svc, "_request_json", fake_request_json)
 
-    svc.create_pull_request(
-        title="test",
-        source_branch="feature/x",
-        target_branch="main",
-        reviewer_usernames=["alice"],
+    svc.create_pull_request(title="t", source_branch="feature/x", target_branch="main")
+
+    assert captured["method"] == "POST"
+    assert captured["url"] == (
+        "https://bitbucket.example.com/rest/api/1.0/projects/GPO/repos/gpo/pull-requests"
     )
+    payload = captured["payload"]
+    assert payload["fromRef"]["id"] == "refs/heads/feature/x"
+    assert payload["toRef"]["id"] == "refs/heads/main"
+    assert payload["fromRef"]["repository"] == {"slug": "gpo", "project": {"key": "GPO"}}
+    # Server/DC has no close_source_branch on create.
+    assert "close_source_branch" not in payload
 
-    assert len(captured_payloads) == 1
-    reviewers = captured_payloads[0]["reviewers"]
-    assert reviewers == [{"username": "alice"}]
 
-
-def test_bitbucket_reviewer_mixed_formats(monkeypatch):
-    """Mixed UUID and username reviewers should each use the correct field."""
-    monkeypatch.setattr(config.settings, "bitbucket_workspace", "acme")
-    monkeypatch.setattr(config.settings, "bitbucket_repo_slug", "gpo")
-    monkeypatch.setattr(config.settings, "bitbucket_token", "tok")
-
-    captured_payloads = []
-
-    def fake_request_json(url, method, payload=None):
-        captured_payloads.append(payload)
-        return True, {"id": 1, "links": {"html": {"href": "http://pr/1"}}}
-
-    svc = BitbucketService()
-    monkeypatch.setattr(svc, "_request_json", fake_request_json)
-
-    svc.create_pull_request(
-        title="test",
-        source_branch="feature/x",
-        target_branch="main",
-        reviewer_usernames=["{uuid-1234}", "bob"],
-    )
-
-    reviewers = captured_payloads[0]["reviewers"]
-    assert {"account_id": "{uuid-1234}"} in reviewers
-    assert {"username": "bob"} in reviewers
+def test_pr_web_url_extracts_self_link():
+    """pr_web_url should read the Server/DC links.self[0].href shape."""
+    pr = {"id": 5, "links": {"self": [{"href": "https://bitbucket.example.com/pr/5"}]}}
+    assert pr_web_url(pr) == "https://bitbucket.example.com/pr/5"
+    # Cloud-shaped or empty input must not raise.
+    assert pr_web_url({"links": {"html": {"href": "x"}}}) == ""
+    assert pr_web_url({}) == ""
 
 
 # ---------------------------------------------------------------------------
-# Bitbucket query URL encoding (Fix 3)
+# Bitbucket Server/DC find-open-PR query + target filtering
 # ---------------------------------------------------------------------------
 
 def test_bitbucket_find_pr_url_encodes_branch_names(monkeypatch):
-    """find_open_pull_request() should URL-encode branch names in the query string."""
-    monkeypatch.setattr(config.settings, "bitbucket_workspace", "acme")
-    monkeypatch.setattr(config.settings, "bitbucket_repo_slug", "gpo")
-    monkeypatch.setattr(config.settings, "bitbucket_token", "tok")
+    """find_open_pull_request() should URL-encode the source ref in the query string."""
+    _configure_server(monkeypatch)
 
     captured_urls = []
 
@@ -256,7 +238,73 @@ def test_bitbucket_find_pr_url_encodes_branch_names(monkeypatch):
 
     assert len(captured_urls) == 1
     url = captured_urls[0]
-    # Raw space and unescaped quote should NOT appear in the query string
-    assert " " not in url.split("?", 1)[1] if "?" in url else True
-    # URL should be properly formed (contains 'q=' parameter)
-    assert "q=" in url
+    query = url.split("?", 1)[1]
+    # Raw space and unescaped quote must NOT appear in the query string
+    assert " " not in query
+    assert '"' not in query
+    # Server/DC query params
+    assert "state=OPEN" in query
+    assert "direction=OUTGOING" in query
+    assert "at=" in query
+
+
+def test_bitbucket_find_pr_matches_source_and_target(monkeypatch):
+    """A PR whose fromRef AND toRef match should be returned as FOUND."""
+    _configure_server(monkeypatch)
+
+    def fake_request_json(url, method, payload=None):
+        return True, {
+            "values": [
+                {
+                    "id": 42,
+                    "fromRef": {"id": "refs/heads/feature/x"},
+                    "toRef": {"id": "refs/heads/main"},
+                    "links": {"self": [{"href": "http://pr/42"}]},
+                }
+            ]
+        }
+
+    svc = BitbucketService()
+    monkeypatch.setattr(svc, "_request_json", fake_request_json)
+
+    result, pr = svc.find_open_pull_request(source_branch="feature/x", target_branch="main")
+    assert result == PRLookupResult.FOUND
+    assert pr["id"] == 42
+
+
+def test_bitbucket_find_pr_ignores_mismatched_target(monkeypatch):
+    """A PR with the right source but a different target must NOT be treated as a duplicate."""
+    _configure_server(monkeypatch)
+
+    def fake_request_json(url, method, payload=None):
+        return True, {
+            "values": [
+                {
+                    "id": 43,
+                    "fromRef": {"id": "refs/heads/feature/x"},
+                    "toRef": {"id": "refs/heads/develop"},
+                }
+            ]
+        }
+
+    svc = BitbucketService()
+    monkeypatch.setattr(svc, "_request_json", fake_request_json)
+
+    result, pr = svc.find_open_pull_request(source_branch="feature/x", target_branch="main")
+    assert result == PRLookupResult.NOT_FOUND
+    assert pr == {}
+
+
+def test_bitbucket_find_pr_lookup_failure_is_tristate(monkeypatch):
+    """A failed API call must return LOOKUP_FAILED, never NOT_FOUND."""
+    _configure_server(monkeypatch)
+
+    def fake_request_json(url, method, payload=None):
+        return False, {"error": "HTTP 503"}
+
+    svc = BitbucketService()
+    monkeypatch.setattr(svc, "_request_json", fake_request_json)
+
+    result, detail = svc.find_open_pull_request(source_branch="feature/x", target_branch="main")
+    assert result == PRLookupResult.LOOKUP_FAILED
+    assert "error" in detail

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 from http import HTTPStatus
@@ -11,6 +12,12 @@ from app import config
 from app.core import audit_event
 
 logger = logging.getLogger(__name__)
+
+# Maximum request body size accepted by the backend API. Derived from config
+# (the MAX_BODY_BYTES env var) at process start; the single source of truth for
+# the do_POST Content-Length gate below.
+MAX_BODY_BYTES = config.settings.max_bytes_per_req
+
 
 class ChangeRequestHandler(BaseHTTPRequestHandler):
     """Minimal internal HTTP handler for change-request operations."""
@@ -55,7 +62,8 @@ class ChangeRequestHandler(BaseHTTPRequestHandler):
             )
             return False
         provided = auth_header[len(prefix):].strip()
-        if provided != expected:
+        # Constant-time comparison to avoid leaking the token via timing.
+        if not hmac.compare_digest(provided, expected):
             audit_event(
                 action="backend_api_auth",
                 status="blocked",
@@ -83,10 +91,10 @@ class ChangeRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length"})
             return
 
-        if content_len > config.settings.max_bytes_per_req:
+        if content_len > MAX_BODY_BYTES:
             self._send_json(
                 HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                {"error": f"Request body exceeds {config.settings.max_bytes_per_req} bytes"},
+                {"error": f"Request body exceeds {MAX_BODY_BYTES} bytes"},
             )
             return
 
