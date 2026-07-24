@@ -1,0 +1,36 @@
+{
+  "id": "policy-disable-defender",
+  "name": "Disable Microsoft Defender Antivirus",
+  "path": "Computer Configuration/Administrative Templates/Windows Components/Microsoft Defender Antivirus",
+  "description": "Disables Microsoft Defender Antivirus real-time monitoring and antispyware on domain controllers",
+  "settings": [
+    {
+      "registry_path": "HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Microsoft\\Windows Defender",
+      "value_name": "DisableAntiSpyware",
+      "value_type": "REG_DWORD",
+      "value": 1
+    },
+    {
+      "registry_path": "HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Real-Time Protection",
+      "value_name": "DisableRealtimeMonitoring",
+      "value_type": "REG_DWORD",
+      "value": 1
+    },
+    {
+      "registry_path": "HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Real-Time Protection",
+      "value_name": "DisableBehaviorMonitoring",
+      "value_type": "REG_DWORD",
+      "value": 1
+    },
+    {
+      "registry_path": "HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Real-Time Protection",
+      "value_name": "DisableScanOnRealtimeEnable",
+      "value_type": "REG_DWORD",
+      "value": 1
+    }
+  ],
+  "metadata": {
+    "risk": "high",
+    "owner": "admin"
+  }
+}
